@@ -15,8 +15,8 @@ for performance telemetry and incident triage.
   the final `response.completed` output for the OpenAI Responses API from the
   streamed items. Everything else (tool calls, streaming bytes, headers) passes
   through unchanged. The backend model ID is re-checked every
-  `--model-refresh-seconds` (default 10 s), so a different model behind the same
-  upstream URL needs no proxy restart; changing the upstream URL itself is an
+  `--model-refresh-seconds` (default 300 s, i.e. 5 minutes), so a different model
+  behind the same upstream URL needs no proxy restart; changing the upstream URL itself is an
   env change and a restart. The harness never notices.
 - **Performance telemetry.** Per request: time to first byte, total time,
   first-answer / first-reasoning / first-tool latency, finish reasons, token
@@ -69,7 +69,7 @@ Per instance flags (or environment via the systemd units' env files):
 | `--capture-limit` | 64 MiB | Max bytes saved per request/response body |
 | `--max-request-bytes` | 128 MiB | Max accepted request body |
 | `--max-connections` | 16 | Upstream connection pool size |
-| `--model-refresh-seconds` | 10 | Re-check the upstream model id at most this often (0 = every request) |
+| `--model-refresh-seconds` | 300 | Re-check the upstream model id at most this often (0 = every request) |
 
 Example env file `/etc/cb-model-proxy.env`:
 

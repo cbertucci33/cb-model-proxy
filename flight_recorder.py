@@ -528,7 +528,7 @@ async def create_app(args: argparse.Namespace) -> web.Application:
     app['session'], app['writer'] = session, writer
     backend_model_state = {'value': None, 'checked': 0.0}
     backend_model_lock = asyncio.Lock()
-    model_refresh_s = float(getattr(args, 'model_refresh_seconds', 10.0))
+    model_refresh_s = float(getattr(args, 'model_refresh_seconds', 300.0))
     app['active_requests'] = 0
 
     async def get_backend_model():
@@ -721,7 +721,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-connections", type=int, default=16)
     parser.add_argument("--upstream-keepalive", type=float, default=4.0)
     parser.add_argument("--client-model", default="local-model")
-    parser.add_argument("--model-refresh-seconds", type=float, default=10.0,
+    parser.add_argument("--model-refresh-seconds", type=float, default=300.0,
                         help="How often to re-check the upstream model id (0 = every request)")
     return parser.parse_args()
 

@@ -17,6 +17,8 @@ from typing import Any
 
 from aiohttp import ClientOSError, ClientSession, ClientTimeout, TCPConnector, web
 
+__version__ = "0.1.0"
+
 HOP_HEADERS = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "transfer-encoding", "upgrade", "content-length",
@@ -688,6 +690,7 @@ async def create_app(args: argparse.Namespace) -> web.Application:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--listen", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)

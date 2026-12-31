@@ -118,6 +118,18 @@ Unicode replacement characters, raw tool markup that escaped parsing.
   dir as sensitive. Files are created 0600 under 0700 directories; keep the
   data local.
 
+## Agent skill
+
+`skills/cb-model-proxy/SKILL.md` is an agent skill (OpenClaw/Claude Code
+style) covering the common jobs: run, switch backends, check
+`/recorder/health`, read captures, and triage a trace with
+`anomaly_bundle.py`. Copy that directory into your agent's skills folder, or
+point the agent at the file.
+
+## Version
+
+Current release: **0.1.0** (see `CHANGELOG.md`). `--version` prints it.
+
 ## Development
 
 ```bash

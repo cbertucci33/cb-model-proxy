@@ -1,10 +1,10 @@
-# CB Model Proxy
+# Model Proxy
 
-A local proxy for OpenAI-compatible model backends. Clients keep talking to one
-fixed model name; you can change the model behind it without touching the
-client. The proxy also records every request: timings, token usage, anomaly
-labels, and the exact request and response bytes, for telemetry and incident
-triage.
+This service has two purposes:
+- If you are using an agent harness or other app that calls a locally hosted llm model, this will hide the model from the agent so you can swap them out without having to change the settings on the agent. So if you're like me and constantly swapping models, you don't have to manage those changes in your config files.
+- It captures telemetry to get better performance numbers and triage any issues you may have with your local inference.
+
+We've also included an agent skill so your agent can manage this for you. (Obviously you can't have the agent that uses this model reset its own connection...)
 
 ## What it does
 

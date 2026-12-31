@@ -30,7 +30,7 @@ Point the agent at `http://HOST:8000/v1` with model `my-model`.
 Change `UPSTREAM` (env file) and restart the proxy service. The harness keeps
 using `my-model`. Upstream must be OpenAI-compatible and expose exactly one
 model via `/v1/models`; context size, tools, vision and reasoning fields must
-match — the alias cannot fake those.
+match: the alias cannot fake those.
 
 ## Check health
 
@@ -61,6 +61,6 @@ retention.
 - If captures stop but the proxy still serves: check last `request_end`'s
   `writer_health.charged_bytes` vs `quota_bytes`; restarting the proxy resets
   the accounting.
-- Exact bodies are captured (prompts, tool output) — treat data dir as
-  sensitive; files are 0600 under 0700 dirs.
+- Exact bodies are captured (prompts, tool output), so treat the data dir
+  as sensitive; files are 0600 under 0700 dirs.
 - Tests: `.venv/bin/python test_flight_recorder.py`.

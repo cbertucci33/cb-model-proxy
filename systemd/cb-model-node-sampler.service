@@ -1,0 +1,20 @@
+[Unit]
+Description=CB Model Proxy node telemetry sampler (optional)
+After=docker.service
+
+[Service]
+Type=simple
+User=modelproxy
+Group=modelproxy
+EnvironmentFile=/etc/cb-model-node-sampler.env
+ExecStart=/opt/cb-model-proxy/.venv/bin/python /opt/cb-model-proxy/node_sampler.py --output=${OUTPUT} --interval=${INTERVAL} --container=${CONTAINER} --metrics-url=${METRICS_URL}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/cb-model-proxy
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

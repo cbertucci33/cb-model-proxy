@@ -1,0 +1,11 @@
+# runtime state / captures
+data/
+*.jsonl
+*.jsonl.gz
+*.pin
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

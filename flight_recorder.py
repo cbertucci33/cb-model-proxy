@@ -526,16 +526,36 @@ async def create_app(args: argparse.Namespace) -> web.Application:
                             keepalive_timeout=args.upstream_keepalive), auto_decompress=False)
     app = web.Application(client_max_size=args.max_request_bytes)
     app['session'], app['writer'] = session, writer
-    backend_model_state = {'value': None}
+    backend_model_state = {'value': None, 'checked': 0.0}
     backend_model_lock = asyncio.Lock()
+    model_refresh_s = float(getattr(args, 'model_refresh_seconds', 10.0))
     app['active_requests'] = 0
 
     async def get_backend_model():
-        if backend_model_state['value'] is None:
-            async with backend_model_lock:
-                if backend_model_state['value'] is None:
-                    backend_model_state['value'] = await discover_backend_model(session, args.upstream)
-        return backend_model_state['value']
+        # Re-discover the upstream model id periodically so a backend swap behind the
+        # same upstream URL needs no proxy restart. A failed probe keeps the last
+        # known id instead of failing requests.
+        now = time.monotonic()
+        value = backend_model_state['value']
+        if value is not None and now - backend_model_state['checked'] < model_refresh_s:
+            return value
+        async with backend_model_lock:
+            value = backend_model_state['value']
+            now = time.monotonic()
+            if value is not None and now - backend_model_state['checked'] < model_refresh_s:
+                return value
+            try:
+                fresh = await discover_backend_model(session, args.upstream)
+            except Exception:
+                backend_model_state['checked'] = time.monotonic()
+                if value is not None:
+                    return value
+                raise
+            if fresh != value:
+                print(f"[cb-model-proxy] backend model: {value!r} -> {fresh!r}", flush=True)
+            backend_model_state['value'] = fresh
+            backend_model_state['checked'] = time.monotonic()
+            return fresh
 
     async def close_session(_):
         await session.close()
@@ -701,6 +721,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-connections", type=int, default=16)
     parser.add_argument("--upstream-keepalive", type=float, default=4.0)
     parser.add_argument("--client-model", default="local-model")
+    parser.add_argument("--model-refresh-seconds", type=float, default=10.0,
+                        help="How often to re-check the upstream model id (0 = every request)")
     return parser.parse_args()
 
 

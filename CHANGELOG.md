@@ -14,4 +14,6 @@ Initial release.
   (3 days / 20 GiB) and anomaly bundles.
 - Optional node sampler (memory/swap/PSI/load/nvidia-smi/vmstat).
 - Quota accounting reconciles against on-disk usage before refusing writes.
+- Backend model id auto re-discovery (--model-refresh-seconds): switching the
+  model behind the same upstream needs no proxy restart.
 - systemd unit templates and an agent skill.

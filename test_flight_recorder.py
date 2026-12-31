@@ -28,6 +28,8 @@ async def bind(app: web.Application) -> tuple[web.AppRunner, int]:
 
 async def main() -> None:
     received_authorization = False
+    backend_id = {"id": "mock"}
+    seen_model = {}
 
     async def upstream(request: web.Request) -> web.StreamResponse:
         nonlocal received_authorization
@@ -36,10 +38,11 @@ async def main() -> None:
             return web.json_response({
                 "object": "list",
                 "data": [{
-                    "id": "mock", "root": "mock", "parent": None, "object": "model",
+                    "id": backend_id["id"], "root": backend_id["id"], "parent": None, "object": "model",
                 }],
             })
         body = await request.json()
+        seen_model["model"] = body.get("model")
         if request.path == "/v1/responses" and body.get("stream"):
             response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
             await response.prepare(request)
@@ -83,6 +86,7 @@ async def main() -> None:
             capture_limit=1024 * 1024, max_connections=4, connect_timeout=5,
             upstream_keepalive=4.0, client_model="test-public",
             max_request_bytes=1024 * 1024, listen="127.0.0.1", port=0,
+            model_refresh_seconds=0.05,
         )
         proxy_runner, proxy_port = await bind(await create_app(args))
         try:
@@ -167,6 +171,17 @@ async def main() -> None:
                 names = archive.getnames()
                 assert any(name.endswith("manifest.json") for name in names)
                 assert any("captures/" in name for name in names)
+
+            # backend model change behind the same upstream needs no restart
+            backend_id["id"] = "mock2"
+            await asyncio.sleep(0.1)
+            async with ClientSession() as client:
+                async with client.post(
+                    f"http://127.0.0.1:{proxy_port}/v1/chat/completions",
+                    headers=headers, json={"model": "mock", "messages": [], "stream": False},
+                ) as response:
+                    assert response.status == 200
+            assert seen_model.get("model") == "mock2"
 
             # quota accounting must reconcile with disk: retention (another process) deletes
             # files, and a pure in-memory counter would otherwise wedge capture silently.

@@ -12,14 +12,22 @@ async fn main() {
     let cfg = match parse_args(args) {
         ParseOutcome::Run(c) => c,
         ParseOutcome::ExitOk => return,
-        ParseOutcome::Error(e) => { eprintln!("{e}"); std::process::exit(2); }
+        ParseOutcome::Error(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
     };
     let metrics = Arc::new(Metrics::new());
     let hook_metrics = metrics.clone();
     let hook: FinishHook = Arc::new(move |record| hook_metrics.observe_finish(record));
     let writer = Arc::new(BoundedCapture::new_with_options(
-        &cfg.data_dir, cfg.capture_limit, cfg.max_connections, None, None,
-        cfg.capture_bodies, Some(hook),
+        &cfg.data_dir,
+        cfg.capture_limit,
+        cfg.max_connections,
+        None,
+        None,
+        cfg.capture_bodies,
+        Some(hook),
     ));
     let bus = Arc::new(EventBus::new(writer.clone()));
     if let Err(e) = proxy::run(cfg, writer, bus, metrics).await {

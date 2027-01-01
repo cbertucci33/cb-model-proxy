@@ -3,8 +3,15 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 pub const HOP_HEADERS: &[&str] = &[
-    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-    "te", "trailer", "transfer-encoding", "upgrade", "content-length",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
 ];
 
 const SECRET_HEADER_PARTS: &[&str] = &["authorization", "api-key", "apikey", "token", "cookie"];
@@ -21,15 +28,25 @@ pub fn is_hop_header(name: &str) -> bool {
 
 pub fn backend_model_family(backend_model: &str) -> Option<&'static str> {
     let normalized = backend_model.to_lowercase();
-    if normalized.contains("glm") { Some("glm") }
-    else if normalized.contains("qwen") { Some("qwen") }
-    else { None }
+    if normalized.contains("glm") {
+        Some("glm")
+    } else if normalized.contains("qwen") {
+        Some("qwen")
+    } else {
+        None
+    }
 }
 
 fn effort_rewrite(family: &str, current: &str) -> Option<&'static str> {
     match family {
-        "glm" => match current { "high" => Some("high"), _ => None },
-        "qwen" => match current { "high" => Some("xhigh"), _ => None },
+        "glm" => match current {
+            "high" => Some("high"),
+            _ => None,
+        },
+        "qwen" => match current {
+            "high" => Some("xhigh"),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -61,14 +78,20 @@ pub fn rewrite_model(body: &[u8], backend_model: &str) -> (Vec<u8>, Option<Strin
 
 fn apply_reasoning_effort(obj: &mut Map<String, Value>, family: &str) {
     // Top-level reasoning_effort, reasoning.effort, chat_template_kwargs.reasoning_effort.
-    let top = obj.get("reasoning_effort").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let top = obj
+        .get("reasoning_effort")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     if let Some(cur) = top {
         if let Some(new) = effort_rewrite(family, &cur) {
             obj.insert("reasoning_effort".into(), Value::String(new.to_string()));
         }
     }
     if let Some(Value::Object(r)) = obj.get_mut("reasoning") {
-        let cur = r.get("effort").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let cur = r
+            .get("effort")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         if let Some(cur) = cur {
             if let Some(new) = effort_rewrite(family, &cur) {
                 r.insert("effort".into(), Value::String(new.to_string()));
@@ -76,7 +99,10 @@ fn apply_reasoning_effort(obj: &mut Map<String, Value>, family: &str) {
         }
     }
     if let Some(Value::Object(c)) = obj.get_mut("chat_template_kwargs") {
-        let cur = c.get("reasoning_effort").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let cur = c
+            .get("reasoning_effort")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         if let Some(cur) = cur {
             if let Some(new) = effort_rewrite(family, &cur) {
                 c.insert("reasoning_effort".into(), Value::String(new.to_string()));
@@ -95,7 +121,11 @@ pub fn rewrite_response_identity(payload: &mut Value, client_model: &str, models
         obj.insert("model".into(), Value::String(client_model.to_string()));
     }
     if let Some(Value::Object(response)) = obj.get_mut("response") {
-        if response.get("model").map(|v| v.is_string()).unwrap_or(false) {
+        if response
+            .get("model")
+            .map(|v| v.is_string())
+            .unwrap_or(false)
+        {
             response.insert("model".into(), Value::String(client_model.to_string()));
         }
     }
@@ -142,7 +172,11 @@ pub struct ResponsesIdentityNormalizer {
 
 impl ResponsesIdentityNormalizer {
     pub fn new(client_model: &str) -> Self {
-        Self { buffer: Vec::new(), client_model: client_model.to_string(), completed_items: BTreeMap::new() }
+        Self {
+            buffer: Vec::new(),
+            client_model: client_model.to_string(),
+            completed_items: BTreeMap::new(),
+        }
     }
 
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
@@ -158,14 +192,20 @@ impl ResponsesIdentityNormalizer {
     }
 
     pub fn finish(&mut self) -> Vec<u8> {
-        if self.buffer.is_empty() { return Vec::new(); }
+        if self.buffer.is_empty() {
+            return Vec::new();
+        }
         let line = std::mem::take(&mut self.buffer);
         self.process_line(&line)
     }
 
     fn process_line(&mut self, line: &[u8]) -> Vec<u8> {
         let has_cr = line.ends_with(b"\r");
-        let content = if has_cr { &line[..line.len() - 1] } else { line };
+        let content = if has_cr {
+            &line[..line.len() - 1]
+        } else {
+            line
+        };
         if !content.starts_with(b"data:") {
             return line.to_vec();
         }
@@ -181,7 +221,10 @@ impl ResponsesIdentityNormalizer {
             return line.to_vec();
         }
         rewrite_response_identity(&mut payload, &self.client_model, false);
-        let event_type = payload.get("type").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let event_type = payload
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         if event_type.as_deref() == Some("response.output_item.done") {
             if let (Some(idx), Some(item)) = (
                 payload.get("output_index").and_then(|v| v.as_u64()),
@@ -197,7 +240,9 @@ impl ResponsesIdentityNormalizer {
                 let last = *self.completed_items.keys().last().unwrap();
                 let contiguous = self.completed_items.len() == last + 1;
                 if contiguous {
-                    let output: Vec<Value> = (0..=last).map(|i| self.completed_items[&i].clone()).collect();
+                    let output: Vec<Value> = (0..=last)
+                        .map(|i| self.completed_items[&i].clone())
+                        .collect();
                     response.insert("output".into(), Value::Array(output));
                 }
             }
@@ -209,17 +254,27 @@ impl ResponsesIdentityNormalizer {
         let mut out = Vec::with_capacity(encoded.len() + 8);
         out.extend_from_slice(b"data: ");
         out.extend_from_slice(&encoded);
-        if has_cr { out.push(b'\r'); }
+        if has_cr {
+            out.push(b'\r');
+        }
         out
     }
 }
 
 fn trim_ascii(mut b: &[u8]) -> &[u8] {
     while let Some((&first, rest)) = b.split_first() {
-        if first.is_ascii_whitespace() { b = rest; } else { break; }
+        if first.is_ascii_whitespace() {
+            b = rest;
+        } else {
+            break;
+        }
     }
     while let Some((&last, rest)) = b.split_last() {
-        if last.is_ascii_whitespace() { b = rest; } else { break; }
+        if last.is_ascii_whitespace() {
+            b = rest;
+        } else {
+            break;
+        }
     }
     b
 }

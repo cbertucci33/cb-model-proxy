@@ -97,8 +97,6 @@ impl EventBus {
         EventBus { writer }
     }
 
-
-
     fn head(capture_key: &str, trace_id: &str) -> (Map<String, Value>, String) {
         let mut meta = Map::new();
         meta.insert("trace_id".into(), Value::String(trace_id.to_string()));
@@ -115,33 +113,57 @@ impl EventBus {
         if ev.fallback_forwarded {
             meta.insert("forwarded".into(), Value::Bool(false));
         } else {
-            meta.insert("client_trace_id".into(), ev.client_trace_id.clone().map(Value::String).unwrap_or(Value::Null));
-            meta.insert("client_model".into(), ev.client_model.clone().map(Value::String).unwrap_or(Value::Null));
-            meta.insert("backend_model".into(), ev.backend_model.clone().map(Value::String).unwrap_or(Value::Null));
+            meta.insert(
+                "client_trace_id".into(),
+                ev.client_trace_id
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            meta.insert(
+                "client_model".into(),
+                ev.client_model
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            meta.insert(
+                "backend_model".into(),
+                ev.backend_model
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
         }
         meta.insert("started_ns".into(), json!(ev.started_ns));
         meta.insert("ts".into(), Value::String(ev.ts.clone()));
         let other = ev.other.as_deref();
-        self.writer.submit(&ev.capture_key, "request", &ev.payload, other, meta)
+        self.writer
+            .submit(&ev.capture_key, "request", &ev.payload, other, meta)
     }
 
     pub fn forwarded_headers(&self, ev: &HeaderEvent) -> bool {
         let (mut meta, key) = Self::head(&ev.capture_key, &ev.trace_id);
         meta.insert("headers".into(), ev.headers.clone());
-        self.writer.submit(&key, "forwarded_headers", &[], None, meta)
+        self.writer
+            .submit(&key, "forwarded_headers", &[], None, meta)
     }
 
     pub fn upstream_headers(&self, ev: &UpstreamHeadersEvent) -> bool {
         let (mut meta, key) = Self::head(&ev.capture_key, &ev.trace_id);
         meta.insert("status".into(), json!(ev.status));
         meta.insert("headers".into(), ev.headers.clone());
-        self.writer.submit(&key, "upstream_headers", &[], None, meta)
+        self.writer
+            .submit(&key, "upstream_headers", &[], None, meta)
     }
 
     pub fn chunk(&self, ev: &ChunkEvent) -> bool {
         let (mut meta, key) = Self::head(&ev.capture_key, &ev.trace_id);
         meta.insert("chunk_index".into(), json!(ev.chunk_index));
-        meta.insert("content_type".into(), Value::String(ev.content_type.clone()));
+        meta.insert(
+            "content_type".into(),
+            Value::String(ev.content_type.clone()),
+        );
         let other = ev.other.as_deref();
         self.writer.submit(&key, "chunk", &ev.payload, other, meta)
     }
@@ -159,13 +181,28 @@ impl EventBus {
         let (mut meta, key) = Self::head(&ev.capture_key, &ev.trace_id);
         meta.insert("method".into(), Value::String(ev.method.clone()));
         meta.insert("path_qs".into(), Value::String(ev.path_qs.clone()));
-        meta.insert("status".into(), ev.status.map(|s| json!(s)).unwrap_or(Value::Null));
-        meta.insert("content_type".into(), Value::String(ev.content_type.clone()));
+        meta.insert(
+            "status".into(),
+            ev.status.map(|s| json!(s)).unwrap_or(Value::Null),
+        );
+        meta.insert(
+            "content_type".into(),
+            Value::String(ev.content_type.clone()),
+        );
         meta.insert("capture_admitted".into(), Value::Bool(ev.capture_admitted));
         meta.insert("anomalies".into(), json!(ev.anomalies));
-        meta.insert("client_disconnected".into(), Value::Bool(ev.client_disconnected));
-        meta.insert("attempted_downstream_bytes".into(), json!(ev.attempted_downstream_bytes));
-        meta.insert("successful_write_bytes".into(), json!(ev.successful_write_bytes));
+        meta.insert(
+            "client_disconnected".into(),
+            Value::Bool(ev.client_disconnected),
+        );
+        meta.insert(
+            "attempted_downstream_bytes".into(),
+            json!(ev.attempted_downstream_bytes),
+        );
+        meta.insert(
+            "successful_write_bytes".into(),
+            json!(ev.successful_write_bytes),
+        );
         meta.insert("observed_chunks".into(), json!(ev.observed_chunks));
         meta.insert("started_ns".into(), json!(ev.started_ns));
         meta.insert("elapsed_ms".into(), json!(ev.elapsed_ms));

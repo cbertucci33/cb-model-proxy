@@ -35,6 +35,8 @@ curl http://HOST:8000/recorder/backends
 
 The harness keeps using `my-model`. Each backend must expose exactly one model on `/v1/models`; context size, tools, vision and reasoning fields cannot be faked by the alias. Health shows the advertised capabilities.
 
+Cloud endpoint: define a backend object with `url`, `model` (skips `/v1/models` discovery) and `api_key_env` (env var holding the key). Optional `api_key_header` defaults to `authorization` (Bearer format); use `api-key` or `x-api-key` for providers that want the raw key in that header. Single-backend flags: `--backend-model`, `--api-key-env`, `--api-key-header`.
+
 ## Check health and metrics
 
 ```bash

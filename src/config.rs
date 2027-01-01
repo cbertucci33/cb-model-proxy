@@ -5,6 +5,27 @@ use serde_json::Value;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[derive(Clone, Debug, Default)]
+pub struct BackendDef {
+    pub url: String,
+    pub model: Option<String>,
+    pub api_key_env: Option<String>,
+    pub api_key_header: Option<String>,
+}
+
+impl BackendDef {
+    pub fn from_url(url: &str) -> Self {
+        BackendDef { url: url.to_string(), model: None, api_key_env: None, api_key_header: None }
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for BackendDef {
+    fn eq(&self, other: &Self) -> bool {
+        self.url == other.url && self.model == other.model && self.api_key_env == other.api_key_env && self.api_key_header == other.api_key_header
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub upstream: String,
@@ -21,8 +42,11 @@ pub struct Config {
     pub capture_bodies: bool,
     pub slow_request_ms: f64,
     pub slow_ttfb_ms: f64,
-    pub backends: BTreeMap<String, String>,
+    pub backends: BTreeMap<String, BackendDef>,
     pub active_backend: String,
+    pub backend_model_flag: Option<String>,
+    pub api_key_env_flag: Option<String>,
+    pub api_key_header_flag: Option<String>,
 }
 
 impl Default for Config {
@@ -44,6 +68,9 @@ impl Default for Config {
             slow_ttfb_ms: 0.0,
             backends: BTreeMap::new(),
             active_backend: "default".into(),
+            backend_model_flag: None,
+            api_key_env_flag: None,
+            api_key_header_flag: None,
         }
     }
 }
@@ -94,10 +121,24 @@ fn apply_config_file(cfg: &mut Config, path: &str, active_explicit: &mut bool) -
             "slow_request_ms" => cfg.slow_request_ms = as_f64(v, "slow_request_ms")?,
             "slow_ttfb_ms" => cfg.slow_ttfb_ms = as_f64(v, "slow_ttfb_ms")?,
             "active_backend" => { cfg.active_backend = v.as_str().ok_or("active_backend must be string")?.to_string(); *active_explicit = true; }
+            "backend_model" => cfg.backend_model_flag = Some(v.as_str().ok_or("backend_model must be string")?.to_string()),
+            "api_key_env" => cfg.api_key_env_flag = Some(v.as_str().ok_or("api_key_env must be string")?.to_string()),
+            "api_key_header" => cfg.api_key_header_flag = Some(v.as_str().ok_or("api_key_header must be string")?.to_string()),
             "backends" => {
-                let map = v.as_object().ok_or("backends must be an object of name -> url")?;
-                for (name, url) in map {
-                    cfg.backends.insert(name.clone(), url.as_str().ok_or("backend url must be string")?.to_string());
+                let map = v.as_object().ok_or("backends must be an object of name -> url or object")?;
+                for (name, entry) in map {
+                    if let Some(url) = entry.as_str() {
+                        cfg.backends.insert(name.clone(), BackendDef::from_url(url));
+                    } else if let Some(obj) = entry.as_object() {
+                        let url = obj.get("url").and_then(|u| u.as_str()).ok_or("backend object needs a url")?;
+                        let mut def = BackendDef::from_url(url);
+                        def.model = obj.get("model").and_then(|m| m.as_str()).map(|s| s.to_string());
+                        def.api_key_env = obj.get("api_key_env").and_then(|m| m.as_str()).map(|s| s.to_string());
+                        def.api_key_header = obj.get("api_key_header").and_then(|m| m.as_str()).map(|s| s.to_string());
+                        cfg.backends.insert(name.clone(), def);
+                    } else {
+                        return Err(format!("backend {name}: expected URL string or object"));
+                    }
                 }
             }
             other => return Err(format!("unknown config field: {other}")),
@@ -122,7 +163,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> ParseOutcome {
     if let Some(path) = &config_path {
         if let Err(e) = apply_config_file(&mut cfg, path, &mut active_explicit) { return ParseOutcome::Error(e); }
         if cfg.backends.is_empty() && !cfg.upstream.is_empty() {
-            cfg.backends.insert(cfg.active_backend.clone(), cfg.upstream.clone());
+            cfg.backends.insert(cfg.active_backend.clone(), BackendDef::from_url(&cfg.upstream));
         }
     }
     // Second pass: CLI flags override.
@@ -147,17 +188,20 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> ParseOutcome {
                 return ParseOutcome::ExitOk;
             }
             "--config" => { let _ = val(&mut i); }
-            "--upstream" => { match val(&mut i) { Ok(v) => { cfg.upstream = v.clone(); cfg.backends.insert("default".into(), v); if !active_explicit { cfg.active_backend = "default".into(); } upstream_seen = true; } Err(e) => return ParseOutcome::Error(e) } }
+            "--upstream" => { match val(&mut i) { Ok(v) => { cfg.upstream = v.clone(); cfg.backends.insert("default".into(), BackendDef::from_url(&v)); if !active_explicit { cfg.active_backend = "default".into(); } upstream_seen = true; } Err(e) => return ParseOutcome::Error(e) } }
             "--backend" => {
                 match val(&mut i) {
                     Ok(spec) => match spec.split_once('=') {
-                        Some((bname, url)) if !bname.is_empty() && !url.is_empty() => { cfg.backends.insert(bname.to_string(), url.to_string()); }
+                        Some((bname, url)) if !bname.is_empty() && !url.is_empty() => { cfg.backends.insert(bname.to_string(), BackendDef::from_url(url)); }
                         _ => return ParseOutcome::Error(format!("--backend expects NAME=URL, got: {spec}")),
                     },
                     Err(e) => return ParseOutcome::Error(e),
                 }
             }
             "--active-backend" => { match val(&mut i) { Ok(v) => { cfg.active_backend = v; active_explicit = true; } Err(e) => return ParseOutcome::Error(e) } }
+            "--backend-model" => { match val(&mut i) { Ok(v) => cfg.backend_model_flag = Some(v), Err(e) => return ParseOutcome::Error(e) } }
+            "--api-key-env" => { match val(&mut i) { Ok(v) => cfg.api_key_env_flag = Some(v), Err(e) => return ParseOutcome::Error(e) } }
+            "--api-key-header" => { match val(&mut i) { Ok(v) => cfg.api_key_header_flag = Some(v), Err(e) => return ParseOutcome::Error(e) } }
             "--listen" => { match val(&mut i) { Ok(v) => cfg.listen = v, Err(e) => return ParseOutcome::Error(e) } }
             "--port" => { match val(&mut i).and_then(|v| v.parse().map_err(|_| format!("invalid int value: {v}"))) { Ok(v) => cfg.port = v, Err(e) => return ParseOutcome::Error(e) } }
             "--data-dir" => { match val(&mut i) { Ok(v) => cfg.data_dir = PathBuf::from(v), Err(e) => return ParseOutcome::Error(e) } }
@@ -189,6 +233,14 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> ParseOutcome {
             return ParseOutcome::Error(format!("active backend '{}' is not defined (defined: {})", cfg.active_backend, cfg.backends.keys().cloned().collect::<Vec<_>>().join(", ")));
         }
     }
-    cfg.upstream = cfg.backends.get(&cfg.active_backend).cloned().unwrap_or_default();
+    {
+        let flags = (cfg.backend_model_flag.clone(), cfg.api_key_env_flag.clone(), cfg.api_key_header_flag.clone());
+        if let Some(def) = cfg.backends.get_mut(&cfg.active_backend) {
+            if def.model.is_none() { def.model = flags.0; }
+            if def.api_key_env.is_none() { def.api_key_env = flags.1; }
+            if def.api_key_header.is_none() { def.api_key_header = flags.2; }
+        }
+    }
+    cfg.upstream = cfg.backends.get(&cfg.active_backend).map(|d| d.url.clone()).unwrap_or_default();
     ParseOutcome::Run(cfg)
 }

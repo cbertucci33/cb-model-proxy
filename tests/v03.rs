@@ -27,7 +27,7 @@ fn single_upstream_registers_default_backend() {
     match parse_args(args(&["--upstream", "http://127.0.0.1:9"])) {
         ParseOutcome::Run(c) => {
             assert_eq!(c.active_backend, "default");
-            assert_eq!(c.backends.get("default").map(|s| s.as_str()), Some("http://127.0.0.1:9"));
+            assert_eq!(c.backends.get("default").map(|d| d.url.as_str()), Some("http://127.0.0.1:9"));
             assert!(c.capture_bodies);
         }
         _ => panic!("expected run config"),

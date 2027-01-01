@@ -15,7 +15,8 @@ Foundation release. Adds the feature set built on top of the Rust rewrite.
 - Graceful SIGTERM/SIGINT drain and recorder flush.
 - Unknown paths under /recorder/ return 404 JSON instead of being proxied.
 - Finish records add method and path_qs fields; journal and event format remains v1 compatible.
-- Python v0.1.0 sources moved to legacy/.
+- Cloud endpoint support: per-backend explicit model id (skips /v1/models discovery), API key injected from an environment variable into Authorization: Bearer or a custom header, backend config entries as URL strings or objects. Keys are redacted from captured headers.
+- Python v0.1.0 sources moved to legacy.
 
 ## 0.2.0 (2027-01-01)
 

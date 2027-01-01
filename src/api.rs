@@ -78,6 +78,7 @@ async fn health(state: &Arc<AppState>) -> Response<ProxyBody> {
             "client_model": state.cfg.client_model,
             "backend_model": Value::Null,
             "error_type": error_type_name(&err),
+            "error": err,
             "capture_enabled": state.cfg.capture_bodies,
             "telemetry": state.writer.health(),
         })),
@@ -98,15 +99,15 @@ async fn switch_backend(state: &Arc<AppState>, name: Option<String>, url: Option
     let (old_active, old_url, new_name, new_url) = {
         let mut guard = state.backends.write().await;
         let old_active = guard.active.clone();
-        let old_url = guard.map.get(&guard.active).cloned().unwrap_or_default();
+        let old_url = guard.map.get(&guard.active).map(|d| d.url.clone()).unwrap_or_default();
         if let Some(url) = url {
             let name = name.unwrap_or_else(|| "default".to_string());
-            guard.map.insert(name.clone(), url.clone());
+            guard.map.insert(name.clone(), crate::config::BackendDef::from_url(&url));
             guard.active = name.clone();
             (old_active, old_url, name, url)
         } else if let Some(name) = name {
             match guard.map.get(&name).cloned() {
-                Some(url) => { guard.active = name.clone(); (old_active, old_url, name, url) }
+                Some(def) => { let url = def.url.clone(); guard.active = name.clone(); (old_active, old_url, name, url) }
                 None => return json_response(StatusCode::NOT_FOUND, &json!({"error": "unknown backend", "name": name})),
             }
         } else {

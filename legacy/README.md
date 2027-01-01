@@ -28,6 +28,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | Model alias and refresh | Fixed model id rewrite, refresh every 300 s | Same, plus capability snapshot and change warning |
 | Backend switching | One upstream; URL change needs restart | Named backends from flags or JSON config; switch at runtime through POST /recorder/backend |
 | HTTPS upstream | Supported by aiohttp | Supported in the default build (rustls); HTTP-only build available |
+| Cloud endpoints | Client-supplied auth only; one discovered model required | Explicit backend model (skips discovery), API key injected from env into Authorization or custom header |
 | Performance numbers | Read events JSONL and aggregate yourself | Live GET /recorder/metrics (counts, anomalies, latency percentiles, tokens/s) and GET /recorder/requests ring |
 | Trace lookup | Search events files | GET /recorder/trace/{id} with capture path |
 | Capture control | Always captures bodies and journals | --no-capture keeps metrics and summaries, writes no files |

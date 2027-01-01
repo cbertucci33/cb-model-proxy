@@ -24,7 +24,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::api;
 use crate::capture::BoundedCapture;
-use crate::config::Config;
+use crate::config::{BackendDef, Config};
 use crate::events::{ChunkEvent, ErrorEvent, EventBus, FinishEvent, HeaderEvent, RequestEvent, RetryEvent, UpstreamHeadersEvent, WriteEvent};
 use crate::metrics::Metrics;
 use crate::rewrite::{self, rewrite_json_response, rewrite_model, ResponsesIdentityNormalizer};
@@ -55,22 +55,44 @@ pub struct AppState {
 }
 
 pub struct BackendRegistry {
-    pub map: std::collections::BTreeMap<String, String>,
+    pub map: std::collections::BTreeMap<String, BackendDef>,
     pub active: String,
 }
 
 impl AppState {
-    pub async fn active_backend(&self) -> (String, String) {
+    pub async fn active_backend_def(&self) -> (String, BackendDef) {
         let guard = self.backends.read().await;
-        let url = guard.map.get(&guard.active).cloned().unwrap_or_default();
-        (guard.active.clone(), url)
+        let def = guard.map.get(&guard.active).cloned().unwrap_or_default();
+        (guard.active.clone(), def)
+    }
+    pub async fn active_backend(&self) -> (String, String) {
+        let (name, def) = self.active_backend_def().await;
+        (name, def.url)
     }
     pub async fn backend_list(&self) -> Vec<Value> {
         let guard = self.backends.read().await;
-        guard.map.iter().map(|(name, url)| json!({
-            "name": name, "upstream": url, "active": *name == guard.active
+        guard.map.iter().map(|(name, def)| json!({
+            "name": name,
+            "upstream": def.url,
+            "model": def.model,
+            "api_key_configured": def.api_key_env.is_some(),
+            "active": *name == guard.active,
         })).collect()
     }
+}
+
+/// Resolve the configured upstream auth header from its environment variable.
+pub fn auth_header(def: &BackendDef) -> Result<Option<(HeaderName, HeaderValue)>, String> {
+    let env_name = match &def.api_key_env {
+        Some(name) => name,
+        None => return Ok(None),
+    };
+    let key = std::env::var(env_name).map_err(|_| format!("api key env {env_name} is not set"))?;
+    let header = def.api_key_header.as_deref().unwrap_or("authorization");
+    let value = if header.eq_ignore_ascii_case("authorization") { format!("Bearer {key}") } else { key };
+    let name = HeaderName::from_bytes(header.as_bytes()).map_err(|e| format!("invalid api key header: {e}"))?;
+    let value = HeaderValue::from_str(&value).map_err(|e| format!("invalid api key value: {e}"))?;
+    Ok(Some((name, value)))
 }
 
 pub type ProxyBody = UnsyncBoxBody<Bytes, Infallible>;
@@ -124,15 +146,17 @@ fn extract_capabilities(item: &Value) -> Value {
     Value::Object(caps)
 }
 
-pub async fn discover_backend_model(state: &AppState, upstream: &str) -> Result<(String, Value), String> {
-    let url = format!("{}/v1/models", upstream.trim_end_matches('/'));
+pub async fn discover_backend_model(state: &AppState, def: &BackendDef) -> Result<(String, Value), String> {
+    let url = format!("{}/v1/models", def.url.trim_end_matches('/'));
     let uri: hyper::Uri = url.parse().map_err(|e| format!("invalid upstream uri: {e}"))?;
-    let req = Request::builder()
+    let mut builder = Request::builder()
         .method(Method::GET)
         .uri(uri)
-        .header("accept-encoding", "identity")
-        .body(Full::new(Bytes::new()))
-        .map_err(|e| e.to_string())?;
+        .header("accept-encoding", "identity");
+    if let Some((name, value)) = auth_header(def)? {
+        builder = builder.header(name, value);
+    }
+    let req = builder.body(Full::new(Bytes::new())).map_err(|e| e.to_string())?;
     let resp = state.client.request(req).await.map_err(|e| error_chain(&e))?;
     if !resp.status().is_success() {
         return Err(format!("upstream /v1/models returned {}", resp.status().as_u16()));
@@ -159,7 +183,24 @@ pub async fn discover_backend_model(state: &AppState, upstream: &str) -> Result<
 
 pub async fn get_backend_model(state: &AppState) -> Result<String, String> {
     let refresh = Duration::from_secs_f64(state.cfg.model_refresh_seconds.max(0.0));
-    let (_, url) = state.active_backend().await;
+    let (_, def) = state.active_backend_def().await;
+    let url = def.url.clone();
+    if let Some(env_name) = &def.api_key_env {
+        if std::env::var(env_name).is_err() {
+            return Err(format!("api key env {env_name} is not set"));
+        }
+    }
+    if let Some(configured) = &def.model {
+        let mut guard = state.model.lock().await;
+        if guard.url.as_deref() != Some(url.as_str()) || guard.value.as_deref() != Some(configured.as_str()) {
+            guard.url = Some(url.clone());
+            guard.value = Some(configured.clone());
+            guard.capabilities = Value::Null;
+            guard.checked = Some(Instant::now());
+            println!("[cb-model-proxy] backend model: '{configured}' (configured)");
+        }
+        return Ok(configured.clone());
+    }
     {
         let guard = state.model.lock().await;
         if guard.url.as_deref() == Some(url.as_str()) {
@@ -185,7 +226,7 @@ pub async fn get_backend_model(state: &AppState) -> Result<String, String> {
     }
     let old = guard.value.clone();
     let old_caps = guard.capabilities.clone();
-    match discover_backend_model(state, &url).await {
+    match discover_backend_model(state, &def).await {
         Ok((fresh, caps)) => {
             if Some(&fresh) != old.as_ref() {
                 let old_s = old.as_ref().map(|v| format!("'{v}'")).unwrap_or_else(|| "None".into());
@@ -259,7 +300,7 @@ fn header_to_str(v: &HeaderValue) -> String {
 }
 
 pub fn error_type_name(err: &str) -> &'static str {
-    if err.contains("exactly one model") { "RuntimeError" }
+    if err.contains("exactly one model") || err.contains("api key") { "RuntimeError" }
     else if err.contains("invalid upstream uri") { "ValueError" }
     else if err.contains("returned") { "ClientResponseError" }
     else { "ClientError" }
@@ -286,10 +327,15 @@ fn is_broken_pipe(err: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 fn safe_headers(headers: &hyper::HeaderMap) -> Value {
+    safe_headers_with(headers, None)
+}
+
+fn safe_headers_with(headers: &hyper::HeaderMap, extra_secret: Option<&str>) -> Value {
     let mut out = serde_json::Map::new();
     for (name, value) in headers.iter() {
         let key = name.as_str().to_string();
-        let val = if rewrite::is_secret_header(&key) { "[REDACTED]".to_string() } else { header_to_str(value) };
+        let extra = extra_secret.map(|h| h.eq_ignore_ascii_case(&key)).unwrap_or(false);
+        let val = if rewrite::is_secret_header(&key) || extra { "[REDACTED]".to_string() } else { header_to_str(value) };
         out.insert(key, Value::String(val));
     }
     Value::Object(out)
@@ -472,7 +518,8 @@ async fn proxy_request(state: Arc<AppState>, meta: RequestMeta, body: Vec<u8>) -
         let accepted = state.bus.request(&ev);
         ctx.mark(accepted);
     }
-    let (_, upstream_base) = state.active_backend().await;
+    let (_, upstream_def) = state.active_backend_def().await;
+    let upstream_base = upstream_def.url.clone();
     let url = format!("{}{}", upstream_base.trim_end_matches('/'), meta.path_qs);
     let uri: hyper::Uri = match url.parse() {
         Ok(u) => u,
@@ -490,6 +537,21 @@ async fn proxy_request(state: Arc<AppState>, meta: RequestMeta, body: Vec<u8>) -
         if rewrite::is_hop_header(&lname) || lname == "host" { continue; }
         headers.append(name.clone(), value.clone());
     }
+    let mut configured_auth_header: Option<String> = None;
+    match auth_header(&upstream_def) {
+        Ok(Some((name, value))) => {
+            configured_auth_header = Some(name.as_str().to_string());
+            headers.insert(name, value);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            record_error(&state, &mut ctx, "ClientError", &err);
+            ctx.anomalies.push("proxy_error".into());
+            ctx.finish(&state);
+            state.active_requests.fetch_sub(1, Ordering::Relaxed);
+            return bad_gateway(&trace_id);
+        }
+    }
     if let Ok(v) = HeaderValue::from_str(&trace_id) {
         headers.insert(HeaderName::from_static("x-flight-trace-id"), v);
     }
@@ -498,7 +560,7 @@ async fn proxy_request(state: Arc<AppState>, meta: RequestMeta, body: Vec<u8>) -
         let ev = HeaderEvent {
             capture_key: ctx.capture_key.clone(),
             trace_id: ctx.trace_id.clone(),
-            headers: safe_headers(&headers),
+            headers: safe_headers_with(&headers, configured_auth_header.as_deref()),
         };
         let accepted = state.bus.forwarded_headers(&ev);
         ctx.mark(accepted);

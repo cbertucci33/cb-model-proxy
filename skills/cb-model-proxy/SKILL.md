@@ -1,66 +1,65 @@
 ---
 name: cb-model-proxy
-description: Run, configure, and use CB Model Proxy (model flight recorder): a stable OpenAI-compatible facade over one upstream model with request/response telemetry and local capture for triage.
+description: Run, configure, and use CB Model Proxy: a stable OpenAI-compatible facade over local inference backends with live metrics, per-request telemetry, and local capture for triage.
 ---
 
 # CB Model Proxy
 
-A local proxy that keeps an agent harness pointed at one stable model name while
-you swap inference backends underneath, recording per-request telemetry and
-exact captures for triage.
+A local proxy that keeps an agent harness pointed at one stable model name while you switch inference backends underneath. It records per-request telemetry and exact captures for triage.
 
 ## When to use
 
-- Swap runners/models without touching harness config (alias stays fixed).
-- Measure latency/token telemetry per request.
-- Investigate a bad response: anomalies, SSE integrity, captured bytes.
+- Swap runners or models without touching harness config (alias stays fixed).
+- Measure latency, tokens and anomalies through `/recorder/metrics`.
+- Investigate a bad response through trace lookup, journals and bundles.
 
 ## Run
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python flight_recorder.py --upstream http://UPSTREAM:8320 \
+cargo build --release
+./target/release/cb-model-proxy --upstream http://UPSTREAM:8320 \\
   --listen 127.0.0.1 --port 8000 --client-model my-model --data-dir ./data
 ```
 
-Point the agent at `http://HOST:8000/v1` with model `my-model`.
+Point the agent at `http://HOST:8000/v1` with model `my-model`. Add `--no-capture` for metrics without stored bodies.
 
 ## Switch backends
 
-Change `UPSTREAM` (env file) and restart the proxy service. The harness keeps
-using `my-model`. Upstream must be OpenAI-compatible and expose exactly one
-model via `/v1/models`; context size, tools, vision and reasoning fields must
-match: the alias cannot fake those.
+Named backends come from `--backend NAME=URL` flags or a `--config file.json` with a `backends` map. Switch at runtime:
 
-## Check health
+```bash
+curl -X POST http://HOST:8000/recorder/backend -d '{"name":"alt"}'
+curl -X POST http://HOST:8000/recorder/backend -d '{"name":"alt","url":"http://new-host:8320"}'
+curl http://HOST:8000/recorder/backends
+```
 
-`curl http://HOST:8000/recorder/health` (this endpoint is served by the proxy;
-other unknown paths like `/health` are proxied upstream).
-Look at `active_requests` and `telemetry`: `queue_bytes`, `dropped_jobs`,
-`quota_drops`, `charged_bytes`, `worker_alive`.
+The harness keeps using `my-model`. Each backend must expose exactly one model on `/v1/models`; context size, tools, vision and reasoning fields cannot be faked by the alias. Health shows the advertised capabilities.
+
+## Check health and metrics
+
+```bash
+curl http://HOST:8000/recorder/health
+curl http://HOST:8000/recorder/metrics
+curl 'http://HOST:8000/recorder/requests?limit=20&since=2027-01-01T00:00:00Z'
+curl http://HOST:8000/recorder/trace/TRACE_ID
+```
+
+Health shows active backend, upstream model, capabilities, inflight requests and writer health (`queue_bytes`, `dropped_jobs`, `quota_drops`, `charged_bytes`, `worker_alive`). Metrics adds counts, status codes, anomaly totals, latency percentiles and tokens/s.
 
 ## Read captures
 
-Data dir layout: `events-YYYYMMDD.jsonl` (one line per request start/end:
-ttfb_ms, elapsed_ms, usage, anomalies, capture path) and
-`journal/YYYYMMDD/<sha256>.jsonl.gz` (full records; read with
-`bounded_capture.read_records`). `*.pin` marks anomaly traces and is kept by
-retention.
+Data dir layout: `events-YYYYMMDD.jsonl` (request start/end with timing, anomalies, summaries, capture path) and `journal/YYYYMMDD/<hash>.jsonl.gz` (gzip records with request and response bodies). `*.pin` marks anomaly traces and is kept by retention. With `--no-capture` no files are written.
 
 ## Triage one trace
 
 ```bash
-.venv/bin/python anomaly_bundle.py --root <data-root> --trace-id <id> --output bundle.tar.gz
+./target/release/cb-anomaly-bundle --root <data-root> --trace-id <id> --output bundle.tar.gz
 ```
 
 ## Ops notes
 
-- Retention: `retention.py --root <data-root> --days 3 --max-gib 20`; anomaly
-  pins and their journals survive. The writer has its own quota and reconciles
-  it against disk before refusing writes.
-- If captures stop but the proxy still serves: check last `request_end`'s
-  `writer_health.charged_bytes` vs `quota_bytes`; restarting the proxy resets
-  the accounting.
-- Exact bodies are captured (prompts, tool output), so treat the data dir
-  as sensitive; files are 0600 under 0700 dirs.
-- Tests: `.venv/bin/python test_flight_recorder.py`.
+- Retention: `cb-retention --root <data-root> --days 3 --max-gib 20`; anomaly pins and their journals survive. The writer has its own quota and reconciles against disk before refusing writes.
+- If captures stop while the proxy keeps serving: check `writer_health.charged_bytes` vs `quota_bytes` and `last_error` in health or the last `request_end` event.
+- `--slow-request-ms` and `--slow-ttfb-ms` add `slow_request` and `slow_ttfb` anomaly labels.
+- Exact bodies are captured by default (prompts, tool output); treat the data dir as sensitive. Files are 0600 under 0700 dirs.
+- Tests: `cargo test --release`. Legacy Python version: `legacy/`.

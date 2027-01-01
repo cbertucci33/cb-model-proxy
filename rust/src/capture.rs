@@ -14,6 +14,8 @@ use serde_json::{json, Map, Value};
 use crate::summary::{sha256_hex, summarize_json, StreamSummary};
 use crate::util::utc_day;
 
+pub type FinishHook = Arc<dyn Fn(&Value) + Send + Sync>;
+
 pub const DEFAULT_QUOTA: u64 = 20 * 1024 * 1024 * 1024;
 pub const DEFAULT_QUEUE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -59,6 +61,8 @@ struct Worker {
     quota: u64,
     queue_limit: u64,
     max_states: usize,
+    persist: bool,
+    on_finish: Option<FinishHook>,
     shared: Arc<Mutex<Shared>>,
     states: HashMap<String, CaptureState>,
     order: VecDeque<String>,
@@ -156,6 +160,10 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 
 impl BoundedCapture {
     pub fn new(data_dir: &Path, capture_limit: u64, max_connections: usize, quota: Option<u64>, queue_bytes: Option<u64>) -> Self {
+        Self::new_with_options(data_dir, capture_limit, max_connections, quota, queue_bytes, true, None)
+    }
+
+    pub fn new_with_options(data_dir: &Path, capture_limit: u64, max_connections: usize, quota: Option<u64>, queue_bytes: Option<u64>, persist: bool, on_finish: Option<FinishHook>) -> Self {
         let quota = quota.unwrap_or(DEFAULT_QUOTA);
         let queue_limit = queue_bytes.unwrap_or(DEFAULT_QUEUE_BYTES);
         let root = if data_dir.file_name().and_then(|n| n.to_str()) == Some("proxy") {
@@ -173,6 +181,7 @@ impl BoundedCapture {
         let worker = Worker {
             data_dir: data_dir.to_path_buf(), root: root.clone(), capture_limit, summary_limit, quota, queue_limit,
             max_states: max_connections.max(1),
+            persist, on_finish,
             shared: shared.clone(), states: HashMap::new(), order: VecDeque::new(),
         };
         let handle = std::thread::Builder::new().name("recorder-persistence".into()).spawn(move || worker.run(receiver)).ok();
@@ -433,10 +442,31 @@ impl Worker {
                         }
                     }
                 }
+                if !state.complete && !anomalies.iter().any(|a| a == "capture_truncated") {
+                    anomalies.push("capture_truncated".into());
+                }
+                let length_finish = sum_values.iter().any(|sv| {
+                    sv.get("finish_reasons").and_then(|v| v.as_array())
+                        .map(|a| a.iter().any(|x| x.as_str() == Some("length"))).unwrap_or(false)
+                });
+                if length_finish && !anomalies.iter().any(|a| a == "finish_reason_length") {
+                    anomalies.push("finish_reason_length".into());
+                }
+                let path_qs = job.meta.get("path_qs").and_then(|v| v.as_str()).unwrap_or("");
+                let status_code = job.meta.get("status").and_then(|v| v.as_u64());
+                if !is_sse && status_code == Some(200)
+                    && (path_qs.starts_with("/v1/chat/completions") || path_qs.starts_with("/v1/completions") || path_qs.starts_with("/v1/responses")) {
+                    let s = &sum_values[1];
+                    let has_usage = s.get("usage").map(|u| u.is_object()).unwrap_or(false)
+                        || s.get("response_usage").map(|u| u.is_object()).unwrap_or(false);
+                    if !has_usage && !anomalies.iter().any(|a| a == "missing_usage") {
+                        anomalies.push("missing_usage".into());
+                    }
+                }
                 let capture_admitted = job.meta.get("capture_admitted").and_then(|v| v.as_bool()).unwrap_or(false);
                 record.insert("raw_summary".into(), sum_values[0].clone());
                 record.insert("response_summary".into(), sum_values[1].clone());
-                record.insert("capture_complete".into(), json!(state.complete && capture_admitted && state.io_complete));
+                record.insert("capture_complete".into(), json!(self.persist && state.complete && capture_admitted && state.io_complete));
                 record.insert("summary_complete".into(), json!(state.summary_complete));
                 record.insert("observed_bytes".into(), json!(state.seen));
                 record.insert("saved_bytes".into(), json!(state.saved));
@@ -456,7 +486,11 @@ impl Worker {
                 record.insert("first_answer_ms".into(), json!(fa));
                 record.insert("first_reasoning_ms".into(), json!(fr));
                 record.insert("first_tool_ms".into(), json!(ft));
-                if !anomalies.is_empty() {
+                if let Some(cb) = &self.on_finish {
+                    let snapshot = Value::Object(record.clone());
+                    cb(&snapshot);
+                }
+                if self.persist && !anomalies.is_empty() {
                     let pin = state.path.with_extension("pin");
                     let pin_data = json!({"trace_id": job.trace, "journal": state.path.file_name().and_then(|n| n.to_str()).unwrap_or(""), "anomalies": anomalies}).to_string();
                     pin_info = Some((pin, pin_data.into_bytes()));
@@ -474,6 +508,9 @@ impl Worker {
         }
         if let Some((pin_path, pin_data)) = pin_info {
             let _ = self.append(&pin_path, &pin_data);
+        }
+        if !self.persist {
+            return Ok(());
         }
         if kind == "request" || kind == "finish" {
             let mut event = record.clone();

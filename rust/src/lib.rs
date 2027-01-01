@@ -1,5 +1,9 @@
 pub mod capture;
+pub mod api;
 pub mod config;
+pub mod events;
+pub mod metrics;
+pub mod proxy;
 pub mod rewrite;
 pub mod summary;
 pub mod util;

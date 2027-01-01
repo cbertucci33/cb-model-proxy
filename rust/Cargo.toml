@@ -1,6 +1,6 @@
 [package]
 name = "cb-model-proxy"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Agent proxy with advanced telemetry for local AI model usage and testing."
@@ -9,10 +9,16 @@ description = "Agent proxy with advanced telemetry for local AI model usage and 
 name = "cb_model_proxy"
 path = "src/lib.rs"
 
+[features]
+default = ["tls"]
+tls = ["dep:hyper-rustls", "dep:rustls"]
+
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "time", "signal", "sync"] }
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "webpki-tokio", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 http-body-util = "0.1"
 tokio-stream = "0.1"
 bytes = "1"

@@ -34,6 +34,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | Capture control | Always captures bodies and journals | --no-capture keeps metrics and summaries, writes no files |
 | Anomaly labels | HTTP, disconnect, terminal, proxy error, unicode, tool mismatch, malformed tool args, empty message | Adds slow_request, slow_ttfb, finish_reason_length, missing_usage, capture_truncated, upstream_retry |
 | Shutdown | Immediate on SIGTERM | Drains inflight requests and flushes the recorder queue on SIGTERM/SIGINT |
+| Platforms | Linux (Python, /proc sampler, systemd) | Linux, macOS, Windows (proxy and tools); Docker image for any Docker host; sampler Linux-only |
 | Code layout | One 735-line proxy file mixing all three functions | proxy, events, metrics, api, capture, summary modules; proxy core emits typed events |
 | Journal and event format | v1 | Same v1 format; finish records add method and path_qs |
 | Unknown /recorder paths | Proxied to the upstream | Return 404 JSON |

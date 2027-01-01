@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -13,6 +12,18 @@ use hyper::Request;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use serde_json::{json, Map, Value};
+
+fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
 
 fn tail_chars(s: &str, limit: usize) -> String {
     let count = s.chars().count();
@@ -294,10 +305,8 @@ async fn main() {
     let args = parse_args();
     if let Some(parent) = args.output.parent() {
         if !parent.as_os_str().is_empty() {
-            let mut db = std::fs::DirBuilder::new();
-            db.recursive(true).mode(0o700);
-            let _ = db.create(parent);
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            let _ = fs::create_dir_all(parent);
+            set_mode(parent, 0o700);
         }
     }
     let mut sequence: i64 = 0;
@@ -310,7 +319,7 @@ async fn main() {
             line.push('\n');
             let _ = f.write_all(line.as_bytes());
         }
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        set_mode(&path, 0o600);
         sequence += 1;
         let elapsed = started.elapsed().as_secs_f64();
         let sleep_for = (args.interval - elapsed).max(0.0);

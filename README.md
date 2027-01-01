@@ -25,7 +25,7 @@ OpenAI-compatible cloud endpoints work as backends too. Give the backend an expl
 - One active upstream at a time. Backends can be named and switched, but there is no load balancing or automatic failover.
 - The backend must be OpenAI-compatible and match the traits the alias cannot fake: context size, tool calling, vision, reasoning fields. Capability logging is passive: it records what `/v1/models` advertises. Provider-specific APIs that are not OpenAI-compatible (Anthropic messages, Gemini native) are not translated.
 - Local diagnostic tool, not a public gateway. Exact bodies are captured unless `--no-capture` is set, and they contain prompts and tool output. Keep the data directory on trusted networks. Admin routes have no authentication, like the proxy itself.
-- Linux only (uses `/proc` and systemd unit templates).
+- Platforms: Linux is the primary target (systemd units included). The proxy and tools build for macOS and Windows; on Windows it handles Ctrl-C only, and `cb-node-sampler` reads `/proc` so it is Linux-only. The container image runs on any Docker host.
 
 ## Build
 
@@ -52,6 +52,16 @@ cargo build --release --no-default-features
 ```
 
 Point the agent harness at `http://<listen>:<port>/v1` with model `my-model`. Restart only to change flags; backend switching and backend model changes are live.
+
+## Run in Docker
+
+```bash
+docker build -t cb-model-proxy:0.3.0 .
+docker run --rm -p 127.0.0.1:8000:8000 -v proxy-data:/data cb-model-proxy:0.3.0 \
+  --upstream http://host.docker.internal:8320 --client-model my-model
+```
+
+On Linux hosts add `--add-host=host.docker.internal:host-gateway` (or use `--network host` with `--listen 127.0.0.1`). `docker-compose.yml` has the same setup with a named data volume. The image listens on `0.0.0.0:8000` inside the container; publish it on `127.0.0.1` only. Multi-arch build: `docker buildx build --platform linux/amd64,linux/arm64 -t cb-model-proxy:0.3.0 .`. The container runs Linux under Docker Desktop on macOS and Windows. `cb-node-sampler` in the container samples the VM/container, not the host; run it on the host for host metrics.
 
 ## Configuration
 

@@ -64,4 +64,5 @@ Data dir layout: `events-YYYYMMDD.jsonl` (request start/end with timing, anomali
 - If captures stop while the proxy keeps serving: check `writer_health.charged_bytes` vs `quota_bytes` and `last_error` in health or the last `request_end` event.
 - `--slow-request-ms` and `--slow-ttfb-ms` add `slow_request` and `slow_ttfb` anomaly labels.
 - Exact bodies are captured by default (prompts, tool output); treat the data dir as sensitive. Files are 0600 under 0700 dirs.
-- Tests: `cargo test --release`. Legacy Python version: `legacy/`.
+- Docker: `docker build -t cb-model-proxy:0.3.0 .` then run with `-v data:/data -p 127.0.0.1:8000:8000` and pass proxy flags as the command.
+- Platforms: Linux, macOS and Windows for the proxy and tools; `cb-node-sampler` is Linux-only. Tests: `cargo test --release`. Legacy Python version: `legacy/`.

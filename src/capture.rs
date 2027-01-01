@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -81,18 +82,32 @@ fn ensure_dir_700(path: &Path) -> std::io::Result<()> {
     if path.exists() {
         return Ok(());
     }
-    let mut builder = DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)?;
+    }
     Ok(())
 }
 
 pub fn charged(path: &Path) -> u64 {
     match fs::symlink_metadata(path) {
         Ok(m) => {
-            let blocks = m.blocks() * 512;
-            let rounded = m.size().div_ceil(4096) * 4096;
-            blocks.max(rounded)
+            #[cfg(unix)]
+            {
+                let blocks = m.blocks() * 512;
+                let rounded = m.len().div_ceil(4096) * 4096;
+                blocks.max(rounded)
+            }
+            #[cfg(not(unix))]
+            {
+                m.len().div_ceil(4096) * 4096
+            }
         }
         Err(_) => 0,
     }
@@ -392,11 +407,14 @@ impl Worker {
         if let Some(parent) = path.parent() {
             let _ = ensure_dir_700(parent);
         }
+        #[cfg(unix)]
         let open = OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
             .open(path);
+        #[cfg(not(unix))]
+        let open = OpenOptions::new().create(true).append(true).open(path);
         let mut file = match open {
             Ok(f) => f,
             Err(_) => return false,

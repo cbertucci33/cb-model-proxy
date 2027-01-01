@@ -1,0 +1,19 @@
+services:
+  cb-model-proxy:
+    build: .
+    image: cb-model-proxy:0.3.0
+    command:
+      - --upstream
+      - http://host.docker.internal:8320
+      - --client-model
+      - my-model
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - proxy-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  proxy-data:

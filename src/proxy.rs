@@ -18,6 +18,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
+#[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -1061,11 +1062,21 @@ pub async fn run(
             " (metrics only, capture disabled)"
         }
     );
+    #[cfg(unix)]
     let mut sigterm = signal(SignalKind::terminate())?;
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => { break; }
-            _ = sigterm.recv() => { break; }
+            _ = async {
+                #[cfg(unix)]
+                {
+                    sigterm.recv().await;
+                }
+                #[cfg(not(unix))]
+                {
+                    std::future::pending::<()>().await;
+                }
+            } => { break; }
             accepted = listener.accept() => {
                 let (stream, peer) = match accepted { Ok(v) => v, Err(_) => continue };
                 let state = state.clone();

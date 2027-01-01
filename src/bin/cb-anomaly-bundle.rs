@@ -1,6 +1,4 @@
-use std::fs::{self, DirBuilder, File};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +7,29 @@ use cb_model_proxy::util::{format_iso_utc, parse_iso_micros};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Value};
+
+fn create_dir_700(path: &Path, recursive: bool) {
+    let mut db = fs::DirBuilder::new();
+    db.recursive(recursive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        db.mode(0o700);
+    }
+    let _ = db.create(path);
+}
+
+fn chmod_600(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
 
 fn walk_matching(root: &Path, prefix_check: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
     let entries = match fs::read_dir(root) {
@@ -161,16 +182,12 @@ fn main() {
     let temp = std::env::temp_dir().join(format!("bundle-{}-{}", std::process::id(), unique));
     let _ = fs::create_dir_all(&temp);
     let stage = temp.join(format!("trace-{trace_id}"));
-    let mut db = DirBuilder::new();
-    db.mode(0o700);
-    let _ = db.create(&stage);
+    create_dir_700(&stage, false);
     let events_json =
         serde_json::to_string_pretty(&Value::Array(matched.clone())).unwrap_or_default();
     let _ = fs::write(stage.join("events.json"), events_json);
     let captures = stage.join("captures");
-    let mut db2 = DirBuilder::new();
-    db2.mode(0o700);
-    let _ = db2.create(&captures);
+    create_dir_700(&captures, false);
     for event in &matched {
         let path_value = event
             .get("capture")
@@ -266,16 +283,13 @@ fn main() {
                 if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                     stack.push(p);
                 } else {
-                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+                    chmod_600(&p);
                 }
             }
         }
     }
     if let Some(parent) = output.parent() {
-        let mut db = DirBuilder::new();
-        db.recursive(true);
-        db.mode(0o700);
-        let _ = db.create(parent);
+        create_dir_700(parent, true);
     }
     let file = match File::create(&output) {
         Ok(f) => f,
@@ -290,9 +304,7 @@ fn main() {
     let _ = builder.append_dir_all(&arcname, &stage);
     let _ = builder.finish();
     drop(builder);
-    let _ = fs::set_permissions(&output, fs::Permissions::from_mode(0o600));
+    chmod_600(&output);
     let _ = fs::remove_dir_all(&temp);
     println!("{}", output.display());
-    let _ = File::open(&output); // keep import used
-    let _ = std::io::sink().write_all(&[]);
 }

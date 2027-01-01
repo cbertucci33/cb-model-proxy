@@ -1,0 +1,8 @@
+target/
+.git/
+legacy/
+data/
+*.jsonl
+*.jsonl.gz
+*.pin
+__pycache__/

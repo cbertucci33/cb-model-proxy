@@ -6,26 +6,49 @@ This service has two purposes:
 
 We've also included an agent skill so your agent can manage this for you. (Obviously you can't have the agent that uses this model reset its own connection...)
 
-## What it does
+## Functions and access
 
-**Model alias and backend swap.** Clients use one fixed model name. The proxy reads the backend model id from the upstream `/v1/models` (it must list exactly one model) and rewrites ids in both directions: request body to the backend id, responses (JSON, SSE chunks, `/v1/models` listing) back to your alias. For the OpenAI Responses API it rebuilds the final `response.completed` output from the streamed items. Everything else, including tool calls and streamed bytes, passes through unchanged.
+| Function | What it does | How to access it |
+|---|---|---|
+| Model alias | Clients see one fixed model name. The proxy rewrites ids to the backend model on requests and back to the alias on responses (JSON, SSE, `/v1/models`, OpenAI Responses). | Point the client at `http://<host>:<port>/v1` with `--client-model` as the model name. |
+| Backend switching | Named backends, switch at runtime, no restart. The upstream model id is re-checked every `--model-refresh-seconds` (default 300). | `--backend NAME=URL`, `--active-backend`, `--config FILE`; `GET /recorder/backends`; `POST /recorder/backend`. |
+| Cloud endpoints | Explicit upstream model id (no `/v1/models` discovery) and an API key read from an environment variable. | Backend object with `url`, `model`, `api_key_env`, `api_key_header`; or `--backend-model`, `--api-key-env`, `--api-key-header`. |
+| Live metrics | Counters, status codes, anomaly totals, latency percentiles (last 2048 samples), token totals and tokens per second, inflight count. | `GET /recorder/metrics`. |
+| Request ring | Last 512 finished requests with timing, usage, anomalies and trace id. Filters: `limit`, `since`, `status`, `path`, `trace_id`. | `GET /recorder/requests`. |
+| Health | Active backend, backend model and advertised capabilities, capture flag, inflight requests, writer queue and quota health. | `GET /recorder/health`. |
+| Capture | Exact request and response bytes in per-trace gzip journals with SHA-256 digests and boundary checks. Daily event log has timing and summaries. | Files under `--data-dir`: `events-YYYYMMDD.jsonl`, `journal/YYYYMMDD/<hash>.jsonl.gz`, `*.pin`. |
+| Trace lookup | One request summary plus the resolved journal path. | `GET /recorder/trace/{id}`. |
+| Evidence bundle | One trace packed with nearby node samples, selected journalctl and docker logs. | `cb-anomaly-bundle --root DIR --trace-id ID --output FILE.tar.gz`. |
+| Capture modes | Full capture (default) or metadata and metrics only, with no files written. | `--no-capture` (alias `--metadata-only`). |
+| Retention | Age and size pruning of the data directory. Pinned traces survive. The writer enforces its own 20 GiB quota. | `cb-retention --root DIR --days 3 --max-gib 20`; systemd timer template in `systemd/`. |
+| Node sampler | Memory, swap, PSI, load, `nvidia-smi`, `vmstat`, container state and selected runner metrics as JSONL. Linux only. | `cb-node-sampler --output node.jsonl --interval 1`. |
 
-Backends can be defined by name and switched at runtime through `POST /recorder/backend`, with no restart and no client change. The backend model id is re-checked every `--model-refresh-seconds` (default 300), so a model change behind the same URL also needs no restart. Discovery records the capability fields a backend advertises in `/v1/models` (`context_length`, `capabilities`, and similar) in health, and logs a warning when they change. HTTPS upstreams work in the default build.
+## How the main pieces work
 
-OpenAI-compatible cloud endpoints work as backends too. Give the backend an explicit model id (`--backend-model` or the `model` key of a backend object); this skips `/v1/models` discovery, which cloud APIs either block or answer with many models. Use the provider base URL without `/v1` (for example `https://api.openai.com`), since the proxy forwards the client request path. Put the API key in an environment variable and name that variable with `--api-key-env`; the proxy injects `Authorization: Bearer <key>` (or the raw key under `--api-key-header`, for example `api-key` or `x-api-key`) on both discovery and request calls, and replaces any client Authorization header for that upstream. Secrets stay in the environment and are redacted from captured headers.
+**Model alias and backend switching.** The proxy reads the backend model id from `/v1/models` (exactly one model required) and rewrites ids in both directions: request body to the backend id, responses (JSON, SSE chunks, `/v1/models` listing) back to the alias. For the OpenAI Responses API it rebuilds the final `response.completed` output from the streamed items. Tool calls and streamed bytes pass through unchanged. Discovery records any capability fields the backend advertises (`context_length`, `max_model_len`, `capabilities`, and similar) in health, and logs a warning when they change. Backends can be defined in a JSON config file with `backends` as URL strings or objects, then switched with `POST /recorder/backend`. HTTPS upstreams work in the default build.
 
-**Telemetry.** Every request is summarised: time to first byte, total time, first-answer, first-reasoning and first-tool latencies, finish reasons, token usage, content and reasoning sizes, SSE completion, observed and saved bytes, tool-call fragments, anomalies. `GET /recorder/metrics` serves live aggregates: request and error counts, status codes, anomaly totals, latency percentiles, token totals and tokens per second, inflight requests. `GET /recorder/requests` returns a recent request ring with filters. The optional node sampler records memory, swap, PSI, load, `nvidia-smi`, `vmstat`, container state and selected runner metrics.
+**Cloud endpoints.** Give a backend an explicit model id and the proxy skips `/v1/models` discovery, since cloud APIs either block it or return many models. The API key comes from an environment variable named by `api_key_env`; the proxy injects `Authorization: Bearer <key>` (or the raw key under a custom header such as `api-key` or `x-api-key`) on discovery and request calls, replaces any client Authorization header for that upstream, and redacts the header in records. Use the provider base URL without `/v1`; the client path is forwarded as sent. Scope is OpenAI-compatible APIs; provider-native APIs are not translated.
 
-**Triage.** Request and response bytes go into per-trace gzip journals with SHA-256 digests and boundary checks. Anomaly labels cover HTTP errors, client disconnects, missing SSE terminals, failed or cancelled responses, proxy errors, Unicode replacement, raw tool markup, tool-call identity and argument mismatches, malformed tool arguments, empty completed messages, latency thresholds, `finish_reason: length`, missing usage, capture truncation and upstream retries. Traces with anomalies are pinned against retention. `GET /recorder/trace/{id}` returns one request summary and its capture path. `cb-anomaly-bundle` packs a trace with nearby node samples and logs. `X-Flight-Trace-Id` links client logs to proxy records.
+**Telemetry.** Each finished request is summarised: time to first byte, total time, first-answer, first-reasoning and first-tool latencies, finish reasons, token usage, content and reasoning sizes, SSE completion, observed and saved bytes, tool-call fragments, and anomalies. `GET /recorder/metrics` serves live aggregates; `GET /recorder/requests` serves the recent ring. Both are updated when the recorder finishes a request, a few milliseconds after the response completes.
 
-`--no-capture` (alias `--metadata-only`) computes metrics and summaries without writing bodies or journals.
+**Capture and triage.** Request and response bytes go into gzip member journals with SHA-256 digests and boundary checks. Anomaly labels: `http_<status>`, `client_disconnected`, `missing_sse_terminal`, `response_failed`/`response_incomplete`/`response_cancelled`, `proxy_error`, Unicode replacement, raw tool markup, `tool_identity_mismatch`, `tool_arguments_representation_mismatch`, malformed tool arguments, `empty_completed_message`, `reasoning_marker_only_answer`, `slow_request`, `slow_ttfb`, `finish_reason_length`, `missing_usage`, `capture_truncated`, `upstream_retry`, `sse_error`. Traces with anomalies get a `.pin` file and survive retention. `--slow-request-ms` and `--slow-ttfb-ms` set the latency thresholds. `X-Flight-Trace-Id` links client logs to proxy records; the proxy sets it on responses and forwards it upstream.
+
+## Platforms and CPU types
+
+| OS | x86_64 (amd64) | arm64 (aarch64) | Notes |
+|---|---|---|---|
+| Linux | native binary, systemd units | native binary, systemd units | Primary target. All tools work, including `cb-node-sampler`. Release assets are built on Ubuntu 24.04 (glibc 2.39). |
+| macOS | build from source | build from source | Proxy, capture, retention and bundle compile and run. Run directly or under a launchd job; no systemd units. `cb-node-sampler` is Linux only. Needs Xcode command line tools for the TLS backend. |
+| Windows | build from source | not tested | Proxy and tools compile (MSVC or MinGW toolchain with a C compiler for the TLS backend). Shutdown is Ctrl-C only. `cb-node-sampler` is Linux only. |
+| Docker | `linux/amd64` image | `linux/arm64` image | Runs on any Docker host: native Linux, or Docker Desktop on macOS and Windows. Container runs the Linux build. |
+
+Release assets provide Linux tarballs for x86_64 and arm64. On other platforms, build with the toolchain of that OS. `cargo check --no-default-features` is the quick portability check; TLS comes from rustls and ring, which build natively on macOS and Windows.
 
 ## Limits
 
 - One active upstream at a time. Backends can be named and switched, but there is no load balancing or automatic failover.
-- The backend must be OpenAI-compatible and match the traits the alias cannot fake: context size, tool calling, vision, reasoning fields. Capability logging is passive: it records what `/v1/models` advertises. Provider-specific APIs that are not OpenAI-compatible (Anthropic messages, Gemini native) are not translated.
+- The backend must be OpenAI-compatible and match the traits the alias cannot fake: context size, tool calling, vision, reasoning fields. Capability logging is passive: it records what `/v1/models` advertises.
 - Local diagnostic tool, not a public gateway. Exact bodies are captured unless `--no-capture` is set, and they contain prompts and tool output. Keep the data directory on trusted networks. Admin routes have no authentication, like the proxy itself.
-- Platforms: Linux is the primary target (systemd units included). The proxy and tools build for macOS and Windows; on Windows it handles Ctrl-C only, and `cb-node-sampler` reads `/proc` so it is Linux-only. The container image runs on any Docker host.
 
 ## Build
 
@@ -61,17 +84,17 @@ docker run --rm -p 127.0.0.1:8000:8000 -v proxy-data:/data cb-model-proxy:0.3.0 
   --upstream http://host.docker.internal:8320 --client-model my-model
 ```
 
-On Linux hosts add `--add-host=host.docker.internal:host-gateway` (or use `--network host` with `--listen 127.0.0.1`). `docker-compose.yml` has the same setup with a named data volume. The image listens on `0.0.0.0:8000` inside the container; publish it on `127.0.0.1` only. Multi-arch build: `docker buildx build --platform linux/amd64,linux/arm64 -t cb-model-proxy:0.3.0 .`. The container runs Linux under Docker Desktop on macOS and Windows. `cb-node-sampler` in the container samples the VM/container, not the host; run it on the host for host metrics.
+On Linux hosts add `--add-host=host.docker.internal:host-gateway` (or use `--network host` with `--listen 127.0.0.1`). `docker-compose.yml` has the same setup with a named data volume. The image listens on `0.0.0.0:8000` inside the container; publish it on `127.0.0.1` only. Multi-arch build: `docker buildx build --platform linux/amd64,linux/arm64 -t cb-model-proxy:0.3.0 .`. The container runs Linux under Docker Desktop on macOS and Windows. `cb-node-sampler` in the container samples the VM or container, not the host; run it on the host for host metrics.
 
 ## Configuration
 
 | Flag | Default | Purpose |
 |---|---|---|
 | `--upstream` | (required without `--backend`) | URL of the `default` backend |
+| `--backend NAME=URL` | none | Define a named backend (repeatable) |
 | `--backend-model NAME` | discovery | Explicit upstream model id; skips `/v1/models` (use for cloud APIs) |
 | `--api-key-env VAR` | none | Inject the key from env var `VAR` into the upstream auth header |
 | `--api-key-header NAME` | `authorization` | Header used for the injected key (`authorization` sends `Bearer <key>`) |
-| `--backend NAME=URL` | none | Define a named backend (repeatable) |
 | `--active-backend NAME` | `default`, or the only backend | Backend selected at startup |
 | `--config FILE` | none | JSON config file; CLI flags override it |
 | `--listen` / `--port` | `127.0.0.1` / `8000` | Proxy bind address |
@@ -114,17 +137,17 @@ Example JSON config passed with `--config /etc/cb-model-proxy.json`:
 
 Backend entries are either a URL string or an object with `url`, plus optional `model`, `api_key_env` and `api_key_header`. Other file keys: `upstream`, `capture_limit`, `max_request_bytes`, `connect_timeout`, `max_connections`, `upstream_keepalive`, `no_capture`, `active_backend`, `backend_model`, `api_key_env`, `api_key_header`.
 
-The systemd proxy unit still uses `UPSTREAM`, `LISTEN`, `PORT`, `CLIENT_MODEL`, `DATA_DIR` variables. The sampler and retention units use the paths under `/opt/cb-model-proxy/`.
+The systemd proxy unit uses `UPSTREAM`, `LISTEN`, `PORT`, `CLIENT_MODEL`, `DATA_DIR` variables. The sampler and retention units use the paths under `/opt/cb-model-proxy/`.
 
 ## HTTP surface
 
-- All paths outside `/recorder/` are proxied to the active upstream after identity rewriting. This covers chat completions, completions, embeddings, the Responses API, `/v1/models` and unknown paths.
-- `GET /recorder/health`: version, active backend and backend list, upstream URL, backend model and capabilities, capture flag, active requests, writer health.
-- `GET /recorder/metrics`: live aggregates and latency percentiles (last 2048 samples).
-- `GET /recorder/requests`: recent ring (last 512); query `limit`, `since`, `status`, `path`, `trace_id`.
-- `GET /recorder/trace/{id}`: one request summary plus `capture_path` when the journal exists.
-- `GET /recorder/backends`: configured backends and the active one.
-- `POST /recorder/backend`: `{"name":"alt"}` switches; `{"name":"alt","url":"https://..."}` adds or replaces and switches. Returns the new health view.
+- All paths outside `/recorder/` are proxied to the active upstream after identity rewriting: chat completions, completions, embeddings, the Responses API, `/v1/models` and unknown paths.
+- `GET /recorder/health`
+- `GET /recorder/metrics`
+- `GET /recorder/requests`
+- `GET /recorder/trace/{id}`
+- `GET /recorder/backends`
+- `POST /recorder/backend` with `{"name":"alt"}` or `{"name":"alt","url":"https://..."}`
 - Unknown paths under `/recorder/` return 404 JSON.
 
 ## Capture layout
@@ -140,13 +163,13 @@ With `--no-capture` none of these files are written and `capture_complete` stays
 
 ## Retention, quota, privacy
 
-- Default retention: 3 days and 20 GiB (`cb-retention --root <dir> --days 3 --max-gib 20`, run hourly by the timer). Traces with anomaly pins and their journals survive pruning. Other files are removed oldest first until the total is under the limit.
+- Retention removes files older than `--days` and then removes oldest unprotected files until the directory is under `--max-gib`. Traces with anomaly pins and their journals survive pruning. Default: 3 days, 20 GiB.
 - The writer enforces a 20 GiB quota and reconciles its counter with disk usage before refusing a write.
-- Authorization, API key, cookie and token headers are redacted from event logs. Exact bodies contain prompts and tool output; treat the data directory as sensitive. Files are 0600 inside 0700 directories.
+- Authorization, API key, cookie and token headers are redacted from event logs. The configured upstream auth header is also redacted. Exact bodies contain prompts and tool output; treat the data directory as sensitive. Files are 0600 inside 0700 directories.
 
 ## Agent skill
 
-`skills/cb-model-proxy/SKILL.md` covers the common jobs: run, switch backends, check health and metrics, read captures, and triage a trace. Copy it into your agent's skills folder, or point the agent at the file.
+`skills/cb-model-proxy/SKILL.md` covers the common jobs: run, switch backends, check health and metrics, read captures, and triage a trace. Copy it into your agent skills folder, or point the agent at the file.
 
 ## Version
 

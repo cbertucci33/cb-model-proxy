@@ -1,0 +1,27 @@
+[package]
+name = "cb-model-proxy"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Agent proxy with advanced telemetry for local AI model usage and testing."
+
+[lib]
+name = "cb_model_proxy"
+path = "src/lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "time", "signal", "sync"] }
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+http-body-util = "0.1"
+tokio-stream = "0.1"
+bytes = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+flate2 = "1"
+sha2 = "0.10"
+tar = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
